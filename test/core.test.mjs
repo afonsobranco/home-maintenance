@@ -245,5 +245,20 @@ test('normTask rejects bad values', () => {
   assert.equal(t.name, 'Untitled job'); assert.deepEqual(t.every, { unit: 'month', n: 1 }); assert.equal(t.last, ''); assert.equal(t.link, ''); assert.equal(t.cost, null);
 });
 
+/* ---------- Drive sync shares the manual backup's format and validator ---------- */
+test('backupObject: no time-dependent fields; round-trips through parseBackup unchanged', () => {
+  const d = C.emptyData();
+  d.tasks = [C.makeTask({ name: 'Descale kettle', area: 'Kitchen', every: { unit: 'month', n: 3 } }, '2026-12-01')];
+  C.markDone(d, d.tasks[0].id, { date: '2026-12-05', note: 'done', cost: 4.5 });
+  const o = C.backupObject(d);
+  assert.ok(!('exported' in o)); assert.ok(!('settings' in o.data));
+  const res = C.parseBackup(JSON.stringify(o));
+  assert.ok(res.ok);
+  const back = C.replaceData(C.emptyData(), res.data);
+  assert.deepEqual(C.backupObject(back), o, 'export → import → export is identical');
+  const file = JSON.parse(C.toBackup(d, new Date('2026-12-09T10:00:00Z'))); delete file.exported;
+  assert.deepEqual(file, JSON.parse(JSON.stringify(o)), 'manual backup file = Drive copy + export time');
+});
+
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

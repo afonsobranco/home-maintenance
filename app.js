@@ -12,8 +12,13 @@ function loadJSON(k, fallback) { try { const v = JSON.parse(store.get(k)); retur
 let data = C.normData(loadJSON(K.data, null));
 let ui = { tab: 'home', area: '', who: '', bannerUntil: 0, ...loadJSON(K.ui, {}) };
 let saveWarned = false;
-function save() {
+function persist() {
   if (!store.set(K.data, JSON.stringify(data)) && !saveWarned) { saveWarned = true; toast("Couldn't save on this device (storage full or blocked). Export a backup."); }
+}
+/* Every normal save also tells Tuna Sync (Google Drive) that something changed. Pulls from Drive use persist(), so they never echo back. */
+function save() {
+  persist();
+  try { window.TunaSync?.changed('home-maintenance'); } catch (e) { /* sync is optional */ }
 }
 const saveUI = () => store.set(K.ui, JSON.stringify({ area: ui.area, who: ui.who, bannerUntil: ui.bannerUntil }));
 const today = () => C.todayISO();
@@ -589,9 +594,40 @@ function routeHash() {
   setTab(TABS.includes(h) ? h : 'home', true);
 }
 
+/* ---------- Drive sync (Tuna Sync) ---------- */
+function registerSync() {
+  const ts = window.TunaSync;
+  if (!ts || !ts.register) return; // the shared script is missing (offline first visit, blocked): the app works as before
+  const replaceData = (next) => {
+    data = next;
+    persist();
+    // The data under the screen was replaced: drop the old undo and any dialog that was editing the old copy.
+    clearTimeout(toastTimer); $('#toast').hidden = true;
+    for (const id of ['task-dlg', 'detail-dlg', 'done-dlg', 'tpl-dlg', 'import-dlg', 'confirm-dlg']) { const d = $('#' + id); if (d && d.open) d.close(); }
+    pending = null;
+    render();
+  };
+  ts.register({
+    app: 'home-maintenance', title: 'Home Maintenance', schemaVersion: 1,
+    // Same shape as the manual backup file (minus its export time): jobs, areas and history. Settings (backup reminder,
+    // notification permission) belong to the device, so they are neither uploaded nor overwritten by a pull.
+    exportData: () => JSON.parse(JSON.stringify(C.backupObject(data))),
+    importData: (d) => {
+      if (!d) return replaceData(C.replaceData(data, C.emptyData()));
+      const res = C.parseBackup(JSON.stringify(d)); // the same validator as "Import backup"
+      if (!res.ok) throw new Error(res.error);
+      replaceData(C.replaceData(data, res.data));
+    },
+    clearData: () => replaceData(C.replaceData(data, C.emptyData())),
+    isEmpty: (d) => !d || !d.data || (!(d.data.tasks || []).length && !(d.data.history || []).length),
+    summarize: (d) => `${plural(((d.data || {}).tasks || []).length, 'job')} · ${plural(((d.data || {}).history || []).length, 'history entry', 'history entries')}`,
+  });
+}
+
 paintThemeBtn();
 render();
 routeHash();
+registerSync();
 maybeNotify();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));

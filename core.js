@@ -289,8 +289,15 @@ export function normData(d) {
 
 /* ---------- Backup ---------- */
 
+/* The backup as a plain object with nothing time-dependent in it: the manual backup file and the Drive copy share this one format.
+   Settings (backup reminder, notification permission) are per device and stay out of it. */
+export function backupObject(data) {
+  return { app: APP, version: 1, data: { areas: data.areas, tasks: data.tasks, history: data.history } };
+}
+
 export function toBackup(data, now = new Date()) {
-  return JSON.stringify({ app: APP, version: 1, exported: now.toISOString(), data: { areas: data.areas, tasks: data.tasks, history: data.history } }, null, 2);
+  const { app, version, data: body } = backupObject(data);
+  return JSON.stringify({ app, version, exported: now.toISOString(), data: body }, null, 2);
 }
 
 export function parseBackup(text) {
