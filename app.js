@@ -38,6 +38,16 @@ function ago(ms) {
   const d = Math.floor((Date.now() - ms) / 864e5);
   return d <= 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
 }
+/* ---------- Files out: Download always, Share where the device can share files ---------- */
+const canShareFiles = (() => { try { return !!(navigator.canShare && navigator.canShare({ files: [new File(['x'], 'x.txt', { type: 'text/plain' })] })); } catch (e) { return false; } })();
+async function shareFile(name, text, type) {
+  try { await navigator.share({ files: [new File([text], name, { type })], title: name }); }
+  catch (e) { if (e && e.name !== 'AbortError') toast("Couldn't open the share sheet. Use Download instead."); }
+}
+function offerFile(name, text, type, msg) {
+  download(name, text, type);
+  if (canShareFiles) toast(msg, () => shareFile(name, text, type), 'Share'); else toast(msg);
+}
 function download(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
@@ -48,14 +58,17 @@ const slug = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').repla
 
 /* ---------- Toast + undo ---------- */
 let toastTimer;
-function toast(msg, undo) {
+function hideToast() { clearTimeout(toastTimer); $('#toast').hidden = true; }
+/* One line. `action` adds a button (Undo by default): 5s with a button, 4s without. */
+function toast(msg, action, label = 'Undo') {
   const el = $('#toast'), btn = $('#toast-btn');
   $('#toast-text').textContent = msg;
-  btn.hidden = !undo;
-  btn.onclick = undo ? () => { el.hidden = true; undo(); } : null;
+  btn.hidden = !action;
+  btn.textContent = label;
+  btn.onclick = action ? () => { el.hidden = true; action(); } : null;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, undo ? 6500 : 3200);
+  toastTimer = setTimeout(() => { el.hidden = true; }, action ? 5000 : 4000);
 }
 /* Every change goes through commit(): snapshot, change, save, render, and offer Undo. */
 function commit(msg, fn) {
@@ -74,6 +87,10 @@ function paintThemeBtn() {
   b.innerHTML = icon(dark ? 'sun' : 'moon');
   b.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
   b.title = b.getAttribute('aria-label');
+  // theme-color follows the effective theme (the toggle as well as the system setting), not just the system one.
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m, i) => { if (i) m.remove(); });
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) { m.removeAttribute('media'); m.content = dark ? '#0b1218' : '#f3f6f9'; }
 }
 $('#theme-btn').addEventListener('click', () => {
   const next = effectiveTheme() === 'dark' ? 'light' : 'dark';
@@ -86,12 +103,15 @@ mq.addEventListener?.('change', paintThemeBtn);
 /* ---------- Tabs ---------- */
 const TABS = ['home', 'history', 'settings'];
 function setTab(tab, fromHash) {
+  const prev = ui.tab;
   ui.tab = TABS.includes(tab) ? tab : 'home';
+  const changed = ui.tab !== prev;
   for (const t of TABS) $(`#view-${t}`).hidden = t !== ui.tab;
   $$('[data-tab]').forEach(b => { if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   $('#fab').hidden = ui.tab === 'settings';
   if (!fromHash) history.replaceState(null, '', ui.tab === 'home' ? location.pathname + location.search : '#' + ui.tab);
   window.scrollTo(0, 0);
+  if (changed) hideToast();
 }
 $$('[data-tab]').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
@@ -235,9 +255,9 @@ function renderDetail() {
     ${t.link ? `<p style="margin:0 0 14px"><a href="${esc(t.link)}" target="_blank" rel="noopener noreferrer" class="btn small">${icon('link')}How-to link</a></p>` : ''}
     <div class="card-h" style="margin:6px 0 2px"><h2>History</h2><span class="aside">${hist.length ? plural(hist.length, 'time') : ''}</span></div>
     ${hist.length ? `<ul class="rows">${hist.map(histRow).join('')}</ul>` : `<p class="hint">Not logged yet. Tap “Done today” when you do it.</p>`}
-    <div class="btn-row" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
+    <div class="act-row">
       <button type="button" class="btn small" data-d="edit">${icon('edit')}Edit</button>
-      <button type="button" class="btn small" data-d="ics">${icon('cal')}Add to calendar</button>
+      <button type="button" class="btn small" data-d="ics" aria-label="Add to calendar">${icon('cal')}Calendar</button>
       <button type="button" class="btn small danger" data-d="delete">${icon('trash')}Delete</button>
     </div>`;
   return true;
@@ -251,7 +271,7 @@ function histRow(h) {
     ${h.cost ? `<span class="row-right">${C.money(h.cost)}</span>` : ''}
     <button type="button" class="icon-btn sm plain" data-del-hist="${esc(h.id)}" aria-label="Remove ${esc(h.name)} on ${C.fmtDate(h.date)} from history" title="Remove from history">${icon('trash')}</button></div></li>`;
 }
-$('#d-body').addEventListener('click', async e => {
+$('#d-body').addEventListener('click', e => {
   const t = taskById(detailId);
   if (!t) return;
   const sn = e.target.closest('[data-snooze]');
@@ -267,12 +287,11 @@ $('#d-body').addEventListener('click', async e => {
   else if (act === 'done-on') openDone(t.id);
   else if (act === 'unsnooze') commit('Snooze cleared', () => { t.snooze = ''; });
   else if (act === 'edit') openTaskForm(t.id);
-  else if (act === 'ics') { download(`${slug(t.name)}.ics`, C.toICS([t], today()), 'text/calendar'); toast('Calendar file downloaded. Re-export after changes.'); }
+  else if (act === 'ics') offerFile(`${slug(t.name)}.ics`, C.toICS([t], today()), 'text/calendar', 'Calendar file downloaded');
   else if (act === 'delete') {
-    if (await confirmDlg('Delete this job?', `“${t.name}” will be removed. Its history stays in your stats.`, 'Delete')) {
-      $('#detail-dlg').close();
-      commit('Job deleted', () => C.deleteTask(data, t.id));
-    }
+    // No confirm: deleting is undoable, so go straight ahead and offer Undo.
+    $('#detail-dlg').close();
+    commit(`“${t.name}” deleted`, () => C.deleteTask(data, t.id));
   }
 });
 
@@ -283,25 +302,37 @@ function openDone(id) {
   if (!t) return;
   doneId = id;
   $('#done-sub').textContent = t.name;
-  const d = $('#done-date'); d.value = today(); d.max = today(); d.removeAttribute('aria-invalid');
-  $('#done-date-err').hidden = true;
+  const d = $('#done-date'); d.value = today(); d.max = today();
   $('#done-cost').value = t.cost != null ? C.numField(t.cost) : '';
+  for (const [i, er] of DONE_FIELDS) setErr(i, er, '');
   $('#done-note').value = '';
   $('#done-dlg').showModal();
 }
+const DONE_FIELDS = [['done-date', 'done-date-err'], ['done-cost', 'done-cost-err']];
+const doneChecks = {
+  'done-date': () => { const el = $('#done-date'), v = el.value; return el.validity.badInput || !C.isValidISO(v) ? 'Enter a full date.' : v > today() ? "Pick a date that isn't in the future." : ''; },
+  'done-cost': () => C.validateCost($('#done-cost').value).error || '',
+};
+DONE_FIELDS.forEach(([i, er]) => $('#' + i).addEventListener('input', () => { if ($('#' + i).getAttribute('aria-invalid') === 'true') setErr(i, er, doneChecks[i]()); }));
 $('#done-form').addEventListener('submit', e => {
   e.preventDefault();
-  const date = $('#done-date').value;
-  const bad = !C.isValidISO(date) || date > today();
-  $('#done-date-err').hidden = !bad; $('#done-date').setAttribute('aria-invalid', bad);
-  if (bad) return;
+  let first = null;
+  for (const [i, er] of DONE_FIELDS) { const msg = doneChecks[i](); setErr(i, er, msg); if (msg && !first) first = i; }
+  if (first) { $('#' + first).focus(); return; }
   const t = taskById(doneId);
-  const cost = C.parseNum($('#done-cost').value);
+  const date = $('#done-date').value, cost = C.validateCost($('#done-cost').value).value;
   $('#done-dlg').close();
-  commit(`“${t.name}” logged for ${C.fmtDate(date)}`, () => C.markDone(data, doneId, { date, note: $('#done-note').value, cost: cost != null && cost >= 0 ? cost : null }));
+  commit(`“${t.name}” logged for ${C.fmtDate(date)}`, () => C.markDone(data, doneId, { date, note: $('#done-note').value, cost }));
 });
 
 /* ---------- Add / edit job ---------- */
+/* Inline errors: text under the field, tied to it with aria-describedby (set in the HTML) and aria-invalid. The error line keeps its height. */
+function setErr(inputId, errId, msg) {
+  const el = $('#' + inputId);
+  $('#' + errId).textContent = msg || '';
+  if (msg) el.setAttribute('aria-invalid', 'true'); else el.removeAttribute('aria-invalid');
+  return !msg;
+}
 let editId = null, everyKind = 'interval';
 $('#f-month').innerHTML = C.MONTHS.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
 function setKind(k) {
@@ -309,13 +340,14 @@ function setKind(k) {
   $$('#task-form [data-kind]').forEach(b => b.setAttribute('aria-pressed', b.dataset.kind === k));
   $('#f-interval').hidden = k !== 'interval';
   $('#f-season').hidden = k !== 'season';
+  if (k !== 'interval') setErr('f-n', 'f-n-err', '');
 }
 $$('#task-form [data-kind]').forEach(b => b.addEventListener('click', () => setKind(b.dataset.kind)));
 function fillAreas(sel) {
   $('#f-area').innerHTML = data.areas.map(a => `<option${a === sel ? ' selected' : ''}>${esc(a)}</option>`).join('') + '<option value="__new">New area…</option>';
   $('#f-area-new').hidden = true;
 }
-$('#f-area').addEventListener('change', e => { const n = e.target.value === '__new'; $('#f-area-new').hidden = !n; if (n) $('#f-area-new').focus(); });
+$('#f-area').addEventListener('change', e => { const n = e.target.value === '__new'; $('#f-area-new').hidden = !n; if (n) $('#f-area-new').focus(); else setErr('f-area-new', 'f-area-err', ''); });
 
 function openTaskForm(id) {
   const t = id ? taskById(id) : null;
@@ -339,29 +371,40 @@ function openTaskForm(id) {
   $('#who-list').innerHTML = C.people(data.tasks).map(p => `<option value="${esc(p)}">`).join('');
   $('#f-link').value = t?.link || '';
   $('#f-notes').value = t?.notes || '';
-  $('#f-name-err').hidden = true; $('#f-link-err').hidden = true;
-  $('#f-name').removeAttribute('aria-invalid'); $('#f-link').removeAttribute('aria-invalid');
+  $('#f-area-new').value = '';
+  for (const [i, er] of TASK_FIELDS) setErr(i, er, '');
   $('#task-dlg').showModal();
   if (!t) $('#f-name').focus();
 }
+const TASK_FIELDS = [['f-name', 'f-name-err'], ['f-area-new', 'f-area-err'], ['f-n', 'f-n-err'], ['f-last', 'f-last-err'], ['f-cost', 'f-cost-err'], ['f-min', 'f-min-err'], ['f-link', 'f-link-err']];
+const fixLink = v => { v = v.trim(); return v && !/^https?:\/\//i.test(v) && /^[\w-]+(\.[\w-]+)+/.test(v) ? 'https://' + v : v; };
+const taskChecks = {
+  'f-name': () => ($('#f-name').value.trim() ? '' : 'Give the job a name.'),
+  'f-area-new': () => ($('#f-area').value === '__new' && !$('#f-area-new').value.trim() ? 'Enter a name for the new area.' : ''),
+  // A number input holds '' for junk like "e", so read badInput too: it must be reported, not read as empty.
+  'f-n': () => (everyKind !== 'interval' ? '' : C.validateInterval($('#f-n').validity.badInput ? 'x' : $('#f-n').value).error || ''),
+  'f-last': () => { const el = $('#f-last'), v = el.value; return el.validity.badInput || (v && !C.isValidISO(v)) ? 'Enter a full date.' : v > today() ? "Pick a date that isn't in the future." : ''; },
+  'f-cost': () => C.validateCost($('#f-cost').value).error || '',
+  'f-min': () => C.validateMinutes($('#f-min').validity.badInput ? 'x' : $('#f-min').value).error || '',
+  'f-link': () => { const l = fixLink($('#f-link').value); return l && !/^https?:\/\/\S+$/i.test(l) ? 'Use a full address starting with https://' : ''; },
+};
+// Clear each error as soon as the value is fixed.
+TASK_FIELDS.forEach(([i, er]) => $('#' + i).addEventListener('input', () => { if ($('#' + i).getAttribute('aria-invalid') === 'true') setErr(i, er, taskChecks[i]()); }));
 $('#task-form').addEventListener('submit', e => {
   e.preventDefault();
-  const name = $('#f-name').value.trim();
-  let link = $('#f-link').value.trim();
-  if (link && !/^https?:\/\//i.test(link) && /^[\w-]+(\.[\w-]+)+/.test(link)) link = 'https://' + link;
-  const nameBad = !name, linkBad = !!link && !/^https?:\/\/\S+$/i.test(link);
-  $('#f-name-err').hidden = !nameBad; $('#f-name').setAttribute('aria-invalid', nameBad);
-  $('#f-link-err').hidden = !linkBad; $('#f-link').setAttribute('aria-invalid', linkBad);
-  if (nameBad) { $('#f-name').focus(); return; }
-  if (linkBad) { $('#f-link').focus(); return; }
+  // Show every error at once, focus the first.
+  let first = null;
+  for (const [i, er] of TASK_FIELDS) { const msg = taskChecks[i](); setErr(i, er, msg); if (msg && !first) first = i; }
+  if (first) { $('#' + first).focus(); return; }
+  const name = $('#f-name').value.trim(), link = fixLink($('#f-link').value);
   let area = $('#f-area').value;
-  if (area === '__new') area = $('#f-area-new').value.trim().slice(0, 60) || 'Whole house';
-  const every = everyKind === 'season' ? { unit: 'season', month: Number($('#f-month').value) } : C.normEvery({ unit: $('#f-unit').value, n: $('#f-n').value });
+  if (area === '__new') area = $('#f-area-new').value.trim().slice(0, 60);
+  const every = everyKind === 'season' ? { unit: 'season', month: Number($('#f-month').value) } : C.normEvery({ unit: $('#f-unit').value, n: C.validateInterval($('#f-n').value).value });
   const last = $('#f-last').value;
   const fields = {
     name, area, every, notes: $('#f-notes').value, link, who: $('#f-who').value,
-    cost: C.parseNum($('#f-cost').value), minutes: C.parseNum($('#f-min').value),
-    lastSet: C.isValidISO(last) && last <= today() ? last : '',
+    cost: C.validateCost($('#f-cost').value).value, minutes: C.validateMinutes($('#f-min').value).value,
+    lastSet: last,
   };
   $('#task-dlg').close();
   commit(editId ? 'Job updated' : `“${name}” added`, () => {
@@ -405,10 +448,10 @@ $('#tpl-form').addEventListener('submit', e => {
   const keys = $$('#tpl-list input:checked:not(:disabled)').map(i => i.value);
   if (!keys.length) return;
   $('#tpl-dlg').close();
+  setTab('home'); // before commit(), so switching tab doesn't dismiss the Undo toast
   commit(`${plural(keys.length, 'job')} added`, () => {
     for (const t of C.tasksFromTemplates(keys, tplMode, today())) { data.tasks.push(t); if (!data.areas.includes(t.area)) data.areas.push(t.area); }
   });
-  setTab('home');
 });
 
 /* ---------- History & stats ---------- */
@@ -460,7 +503,7 @@ function renderSettings() {
   if (!('Notification' in window)) { nt.checked = false; nt.disabled = true; hint.textContent = "This browser doesn't support notifications. Use the calendar export instead."; }
   else if (Notification.permission === 'denied') { nt.checked = false; hint.textContent = 'Notifications are blocked for this site. Allow them in your browser settings to use this.'; }
   else { nt.checked = data.settings.notify && Notification.permission === 'granted'; hint.textContent = 'A notification when you open the app and something is overdue, at most once a day.'; }
-  $('#ics-all').disabled = !data.tasks.length;
+  $('#ics-all').disabled = !data.tasks.length; $('#ics-share').disabled = !data.tasks.length;
 }
 $('#areas').addEventListener('click', e => {
   const r = e.target.closest('[data-rename]');
@@ -482,11 +525,14 @@ $('#areas').addEventListener('submit', e => {
     if (ui.area === from) ui.area = to;
   });
 });
+const areaErr = () => { const v = $('#area-new').value.trim(); return !v ? 'Type a name for the area.' : data.areas.some(a => a.toLowerCase() === v.toLowerCase()) ? `“${v}” already exists.` : ''; };
+$('#area-new').addEventListener('input', () => { if ($('#area-new').getAttribute('aria-invalid') === 'true') setErr('area-new', 'area-new-err', areaErr()); });
 $('#area-form').addEventListener('submit', e => {
   e.preventDefault();
+  const msg = areaErr();
+  setErr('area-new', 'area-new-err', msg);
+  if (msg) { $('#area-new').focus(); return; }
   const v = $('#area-new').value.trim().slice(0, 60);
-  if (!v) return;
-  if (data.areas.includes(v)) { toast(`“${v}” already exists`); return; }
   $('#area-new').value = '';
   commit(`“${v}” added`, () => data.areas.push(v));
 });
@@ -501,8 +547,12 @@ $('#notify-toggle').addEventListener('change', async e => {
 $('#ics-all').addEventListener('click', () => {
   if (!data.tasks.length) return;
   download('home-maintenance.ics', C.toICS(data.tasks, today()), 'text/calendar');
-  toast(`${plural(data.tasks.length, 'job')} exported. Re-export after changes.`);
+  toast(`${plural(data.tasks.length, 'job')} exported to .ics`);
 });
+$('#ics-share').hidden = !canShareFiles;
+$('#share-json').hidden = !canShareFiles;
+$('#ics-share').addEventListener('click', () => { if (data.tasks.length) shareFile('home-maintenance.ics', C.toICS(data.tasks, today()), 'text/calendar'); });
+$('#share-json').addEventListener('click', () => shareFile(`home-maintenance-backup-${today()}.json`, C.toBackup(data), 'application/json'));
 
 function exportBackup() {
   download(`home-maintenance-backup-${today()}.json`, C.toBackup(data), 'application/json');
@@ -536,16 +586,16 @@ $('#wipe').addEventListener('click', async () => {
   }
 });
 
-/* ---------- Confirm ---------- */
+/* ---------- Confirm: only for bulk / unrecoverable actions (wipe everything). A compact dialog with a red button. ---------- */
 function confirmDlg(title, text, yes) {
   return new Promise(resolve => {
     const d = $('#confirm-dlg');
     $('#cf-title').textContent = title; $('#cf-text').textContent = text; $('#cf-yes').textContent = yes;
-    $('#cf-yes').className = 'btn primary';
     const done = v => { d.close(); $('#cf-yes').onclick = $('#cf-no').onclick = null; d.onclose = null; resolve(v); };
     $('#cf-yes').onclick = () => done(true);
     $('#cf-no').onclick = () => done(false);
     d.onclose = () => resolve(false);
+
     d.showModal();
   });
 }
@@ -602,7 +652,7 @@ function registerSync() {
     data = next;
     persist();
     // The data under the screen was replaced: drop the old undo and any dialog that was editing the old copy.
-    clearTimeout(toastTimer); $('#toast').hidden = true;
+    hideToast();
     for (const id of ['task-dlg', 'detail-dlg', 'done-dlg', 'tpl-dlg', 'import-dlg', 'confirm-dlg']) { const d = $('#' + id); if (d && d.open) d.close(); }
     pending = null;
     render();

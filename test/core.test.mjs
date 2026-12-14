@@ -260,5 +260,30 @@ test('backupObject: no time-dependent fields; round-trips through parseBackup un
   assert.deepEqual(file, JSON.parse(JSON.stringify(o)), 'manual backup file = Drive copy + export time');
 });
 
+/* ---------- form validation: bad values are rejected, never swapped ---------- */
+test('validateInterval: 0, negative, fractions, empty and junk are rejected (0 used to become "Every month")', () => {
+  for (const bad of ['0', '-3', '2.5', '', '  ', 'abc', '1000', '-0', '0.9']) {
+    const r = C.validateInterval(bad);
+    assert.equal(r.ok, false, `"${bad}" should be rejected`);
+    assert.ok(r.error && r.error.length > 3);
+  }
+  assert.equal(C.validateInterval('1').value, 1);
+  assert.equal(C.validateInterval(' 12 ').value, 12);
+  assert.equal(C.validateInterval('999').value, 999);
+  assert.equal(C.validateInterval('3.0').value, 3);
+});
+test('validateMinutes: empty is fine, 0 / negative / fractions / too big are rejected', () => {
+  assert.deepEqual(C.validateMinutes(''), { ok: true, value: null });
+  assert.equal(C.validateMinutes('45').value, 45);
+  for (const bad of ['0', '-5', '1.5', 'x', '10000']) assert.equal(C.validateMinutes(bad).ok, false, bad);
+});
+test('validateCost: pt-PT and plain input accepted; negative, junk, >2 decimals, huge rejected', () => {
+  assert.deepEqual(C.validateCost(''), { ok: true, value: null });
+  assert.equal(C.validateCost('12,50').value, 12.5);
+  assert.equal(C.validateCost('1 234,5').value, 1234.5);
+  assert.equal(C.validateCost('0').value, 0);
+  for (const bad of ['-1', 'abc', '1,234', '5000000']) assert.equal(C.validateCost(bad).ok, false, bad);
+});
+
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -56,6 +56,40 @@ export function normEvery(e) {
   return { unit, n };
 }
 
+/* Form validation: used by the add/edit form BEFORE normEvery, so a bad value is reported instead of silently swapped.
+   Each returns { ok: true, value } or { ok: false, error }. */
+export const MAX_INTERVAL = 999, MAX_MINUTES = 9999, MAX_COST = 1000000;
+export function validateInterval(raw) {
+  const t = String(raw ?? '').trim();
+  if (!t) return { ok: false, error: `Enter a whole number from 1 to ${MAX_INTERVAL}.` };
+  const n = Number(t.replace(',', '.'));
+  if (!isFinite(n)) return { ok: false, error: `Enter a whole number from 1 to ${MAX_INTERVAL}.` };
+  if (!Number.isInteger(n)) return { ok: false, error: 'Use a whole number, like 2.' };
+  if (n < 1) return { ok: false, error: 'Must be at least 1.' };
+  if (n > MAX_INTERVAL) return { ok: false, error: `Must be ${MAX_INTERVAL} or less.` };
+  return { ok: true, value: n };
+}
+export function validateMinutes(raw) {
+  const t = String(raw ?? '').trim();
+  if (!t) return { ok: true, value: null };
+  const n = Number(t.replace(',', '.'));
+  if (!isFinite(n)) return { ok: false, error: 'Enter whole minutes, like 30.' };
+  if (!Number.isInteger(n)) return { ok: false, error: 'Use whole minutes, like 30.' };
+  if (n < 1) return { ok: false, error: 'Must be at least 1, or leave empty.' };
+  if (n > MAX_MINUTES) return { ok: false, error: `Must be ${MAX_MINUTES} or less.` };
+  return { ok: true, value: n };
+}
+export function validateCost(raw) {
+  const t = String(raw ?? '').trim();
+  if (!t) return { ok: true, value: null };
+  const n = parseNum(t);
+  if (n == null) return { ok: false, error: 'Enter an amount like 12,50.' };
+  if (n < 0) return { ok: false, error: "Can't be negative." };
+  if (n > MAX_COST) return { ok: false, error: `Must be ${MAX_COST.toLocaleString('en-GB')} or less.` };
+  if (Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) return { ok: false, error: 'Use at most 2 decimals.' };
+  return { ok: true, value: n };
+}
+
 export function everyLabel(e) {
   e = normEvery(e);
   if (e.unit === 'season') return `Every ${MONTHS[e.month - 1]}`;
